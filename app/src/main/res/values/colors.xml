@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="app_bg">#0A1220</color>
+    <color name="surface">#121F32</color>
+    <color name="surface_raised">#172840</color>
+    <color name="surface_border">#263A53</color>
+    <color name="primary">#39D6C2</color>
+    <color name="primary_dark">#123D42</color>
+    <color name="text_primary">#F3F7FC</color>
+    <color name="text_secondary">#9BAEC4</color>
+    <color name="text_muted">#71849B</color>
+    <color name="success">#55D69E</color>
+    <color name="warning">#F6C76B</color>
+    <color name="danger">#FF7D89</color>
+</resources>
