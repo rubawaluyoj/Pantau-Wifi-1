@@ -42,7 +42,7 @@ class DeviceScanActivity : Activity() {
     private var pool: ExecutorService? = null
 
     private lateinit var store: DeviceStore
-    private data class Row(val key: String, val ip: String, val name: String, val mac: String, val vendor: String, val type: String)
+    private data class Row(val key: String, val ip: String, val name: String, val mac: String, val type: String)
     private data class HostProbe(val pingResponded: Boolean, val openPorts: Set<Int>)
     private val rows = mutableListOf<Row>()
 
@@ -73,7 +73,6 @@ class DeviceScanActivity : Activity() {
                 putExtra("ip", row.ip)
                 putExtra("name", row.name)
                 putExtra("mac", row.mac)
-                putExtra("vendor", row.vendor)
                 putExtra("type", row.type)
             })
         }
@@ -431,7 +430,7 @@ class DeviceScanActivity : Activity() {
                         if (hasUsefulIdentity(customLabel, discoveredHostName, deviceType)) {
                             visibleCount.incrementAndGet()
                             handler.post {
-                                rows.add(Row(key, ip, name, mac, vendor, deviceType))
+                                rows.add(Row(key, ip, name, mac, deviceType))
                                 adapter.add("$ip   ·   $name\nJenis perangkat: $deviceType")
                             }
                         } else {
