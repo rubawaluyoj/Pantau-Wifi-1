@@ -104,16 +104,47 @@ class DeviceScanActivity : Activity() {
         return if (localBase in campusBases) campusBases else listOf(localBase)
     }
 
-    /** Membaca tabel ARP kernel untuk mencocokkan MAC dari IP. Tidak selalu bisa dibaca di Android baru. */
+    /** Mem-parsing tabel neighbor ARP yang dibaca dari /proc/net/arp. */
+    private fun parseArpTable(lines: List<String>): Map<String, String> {
+        val macPattern = Regex("[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+        return lines.drop(1).mapNotNull { line ->
+            val fields = line.trim().split(Regex("\\s+"))
+            if (fields.size >= 4 && macPattern.matches(fields[3]) &&
+                fields[3] != "00:00:00:00:00:00"
+            ) {
+                fields[0] to fields[3].uppercase(Locale.ROOT)
+            } else {
+                null
+            }
+        }.toMap()
+    }
+
+    /** Akses langsung hanya tersedia pada sebagian versi/perangkat Android. */
     private fun macFor(ip: String): String? = try {
-        File("/proc/net/arp").readLines().drop(1)
-            .asSequence()
-            .map { it.trim().split(Regex("\\s+")) }
-            .firstOrNull { it.size >= 4 && it[0] == ip }
-            ?.get(3)
-            ?.takeIf { it.matches(Regex("[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")) && it != "00:00:00:00:00:00" }
+        parseArpTable(File("/proc/net/arp").readLines())[ip]
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Android 10+ membatasi /proc/net untuk aplikasi biasa.
+     * Bila perangkat memiliki root, minta izin Superuser melalui su dan baca tabel sekali
+     * setelah pemindaian selesai. Tidak ada exploit atau perubahan SELinux.
+     */
+    private fun readArpTableAsRoot(): Map<String, String> = try {
+        val process = ProcessBuilder("su", "-c", "cat /proc/net/arp")
+            .redirectErrorStream(true)
+            .start()
+        val finished = process.waitFor(5, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            emptyMap()
+        } else {
+            val output = process.inputStream.bufferedReader().use { it.readLines() }
+            if (process.exitValue() == 0) parseArpTable(output) else emptyMap()
+        }
+    } catch (e: Exception) {
+        emptyMap()
     }
 
     /** Mencoba NetBIOS Name Service (port 137 UDP) - biasanya hanya dijawab laptop/PC Windows. */
@@ -349,15 +380,33 @@ class DeviceScanActivity : Activity() {
                 Thread.currentThread().interrupt()
                 false
             }
+            val rootArpEntries = if (completed) readArpTableAsRoot() else emptyMap()
             if (completed) {
                 store.recordMissing(seenKeys, responsivePrefixes, System.currentTimeMillis())
             } else {
                 executor.shutdownNow()
             }
             handler.post {
+                if (completed) {
+                    // Perbarui MAC dengan hasil tabel ARP root setelah semua host selesai dipindai.
+                    if (rootArpEntries.isNotEmpty()) {
+                        rows.indices.forEach { index ->
+                            val row = rows[index]
+                            val resolvedMac = rootArpEntries[row.ip]
+                            if (!resolvedMac.isNullOrBlank()) {
+                                rows[index] = row.copy(mac = resolvedMac)
+                            }
+                        }
+                        adapter.clear()
+                        rows.forEach { row ->
+                            adapter.add("${row.ip}   ·   ${row.name}\\nMAC: ${row.mac}")
+                        }
+                    }
+                }
                 button.isEnabled = true
                 progress.text = if (completed) {
-                    "Selesai. ${visibleCount.get()} perangkat yang merespons ditampilkan pada $targetLabel."
+                    val macCount = rows.count { it.mac != "-" }
+                    "Selesai. ${visibleCount.get()} perangkat ditemukan · MAC terbaca: $macCount. Jika MAC tetap '-', aktifkan root/Shizuku dan pastikan perangkat berada di subnet lokal."
                 } else {
                     "Waktu pemindaian habis. ${seenKeys.size} perangkat merespons; status offline tidak diperbarui karena pemindaian belum lengkap."
                 }
