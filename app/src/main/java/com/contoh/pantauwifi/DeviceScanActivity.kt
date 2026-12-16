@@ -42,7 +42,7 @@ class DeviceScanActivity : Activity() {
     private var pool: ExecutorService? = null
 
     private lateinit var store: DeviceStore
-    private data class Row(val key: String, val ip: String, val name: String, val mac: String, val type: String)
+    private data class Row(val key: String, val ip: String, val name: String, val mac: String)
     private data class HostProbe(val pingResponded: Boolean, val openPorts: Set<Int>)
     private val rows = mutableListOf<Row>()
 
@@ -73,7 +73,6 @@ class DeviceScanActivity : Activity() {
                 putExtra("ip", row.ip)
                 putExtra("name", row.name)
                 putExtra("mac", row.mac)
-                putExtra("type", row.type)
             })
         }
         findViewById<Button>(R.id.startScan).setOnClickListener { startScan(it as Button) }
@@ -227,103 +226,6 @@ class DeviceScanActivity : Activity() {
         null
     }
 
-    /**
-     * Mengklasifikasikan perangkat hanya dari petunjuk layanan dan hostname.
-     * Port tunggal yang umum (mis. HTTP/SSH) tidak cukup untuk menyimpulkan
-     * merek atau kelas perangkat tertentu, sehingga hasil dibuat konservatif.
-     */
-    private fun classifyDeviceType(
-        ports: Set<Int>,
-        serviceName: String?,
-        hostName: String?
-    ): String {
-        val service = serviceName.orEmpty().lowercase(Locale.ROOT)
-        val host = hostName.orEmpty().lowercase(Locale.ROOT)
-        val combined = "$service $host"
-
-        return when {
-            service.contains("printer") || service.contains("_ipp") ||
-                combined.contains("printer") || combined.contains("print") ||
-                ports.any { it in setOf(515, 631, 9100) } ->
-                "Printer"
-
-            service.contains("googlecast") || service.contains("chromecast") ||
-                combined.contains("chromecast") || combined.contains("google-home") ||
-                combined.contains("nest") || ports.containsAll(setOf(8008, 8009)) ->
-                "Perangkat streaming"
-
-            service.contains("airplay") || service.contains("raop") ||
-                combined.contains("apple-tv") || combined.contains("homepod") ->
-                "Perangkat Apple"
-
-            combined.contains("iphone") || combined.contains("ipad") ||
-                combined.contains("android") || combined.contains("galaxy") ||
-                combined.contains("pixel") || combined.contains("redmi") ||
-                combined.contains("xiaomi") || combined.contains("oppo") ||
-                combined.contains("vivo") ->
-                "Ponsel / tablet"
-
-            combined.contains("windows") || combined.contains("desktop-") ||
-                combined.contains("laptop") || combined.contains("notebook") ||
-                combined.contains("macbook") || combined.contains("imac") ||
-                service.contains("_workstation") ->
-                "Komputer"
-
-            combined.contains("synology") || combined.contains("qnap") ||
-                combined.contains("nas") || ports.containsAll(setOf(139, 445)) ->
-                "Penyimpanan jaringan"
-
-            combined.contains("hikvision") || combined.contains("dahua") ||
-                combined.contains("ip-camera") || combined.contains("camera") ||
-                combined.contains("webcam") ->
-                "Kamera jaringan"
-
-            service.contains("smb") || ports.containsAll(setOf(139, 445)) ->
-                "Komputer / berbagi file"
-
-            ports.contains(554) ->
-                "Perangkat video"
-
-            ports.contains(53) ->
-                "Server DNS"
-
-            ports.contains(22) ->
-                "Perangkat dengan SSH"
-
-            ports.any { it in setOf(80, 443, 8080, 8443) } ->
-                "Perangkat dengan layanan web"
-
-            else ->
-                "Perangkat jaringan"
-        }
-    }
-
-    /**
-     * Hasil scan hanya ditampilkan jika ada nama/hostname atau jenis yang
-     * cukup spesifik. Vendor/MAC tidak dipakai untuk meloloskan perangkat.
-     */
-    private fun hasUsefulIdentity(
-        customLabel: String?,
-        hostName: String?,
-        deviceType: String
-    ): Boolean {
-        if (!customLabel.isNullOrBlank()) return true
-        if (!hostName.isNullOrBlank()) return true
-
-        return deviceType in setOf(
-            "Printer",
-            "Perangkat streaming",
-            "Perangkat Apple",
-            "Ponsel / tablet",
-            "Komputer",
-            "Penyimpanan jaringan",
-            "Kamera jaringan",
-            "Komputer / berbagi file",
-            "Perangkat video",
-            "Server DNS"
-        )
-    }
-
     private fun usefulServiceName(value: String?): String? {
         val name = value?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val normalized = name.lowercase(Locale.ROOT)
@@ -393,7 +295,6 @@ class DeviceScanActivity : Activity() {
     ) {
         val done = AtomicInteger(0)
         val visibleCount = AtomicInteger(0)
-        val hiddenUnknownCount = AtomicInteger(0)
         val seenKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         // Hanya subnet yang terbukti memiliki setidaknya satu host yang merespons
         // dipakai untuk pembaruan status offline; subnet tanpa respons bisa diblokir kampus.
@@ -419,27 +320,21 @@ class DeviceScanActivity : Activity() {
                             ?: nbnsName(ip)
                             ?: reverseDnsName(ip)
                             ?: httpTitle(ip)
-                        val deviceType = classifyDeviceType(probe.openPorts, serviceName, discoveredHostName)
                         val customLabel = store.labelFor(key)
-                        val name = customLabel ?: discoveredHostName ?: deviceType
+                        val name = customLabel ?: discoveredHostName ?: "Perangkat tidak dikenal"
 
-                        // Semua host yang merespons tetap dicatat untuk riwayat/status.
-                        // Hanya perangkat yang identitasnya berguna dimasukkan ke daftar UI.
+                        // Semua host yang merespons ditampilkan, termasuk yang tidak memiliki hostname.
                         seenKeys.add(key)
                         store.recordSeen(key, ip, System.currentTimeMillis())
-                        if (hasUsefulIdentity(customLabel, discoveredHostName, deviceType)) {
-                            visibleCount.incrementAndGet()
-                            handler.post {
-                                rows.add(Row(key, ip, name, mac, deviceType))
-                                adapter.add("$ip   ·   $name\nJenis perangkat: $deviceType")
-                            }
-                        } else {
-                            hiddenUnknownCount.incrementAndGet()
+                        visibleCount.incrementAndGet()
+                        handler.post {
+                            rows.add(Row(key, ip, name, mac))
+                            adapter.add("$ip   ·   $name\nMAC: $mac")
                         }
                     }
                     val n = done.incrementAndGet()
                     handler.post {
-                        progress.text = "Memindai $targetLabel · $n/$totalTargets · ${visibleCount.get()} dikenali · ${hiddenUnknownCount.get()} disembunyikan"
+                        progress.text = "Memindai $targetLabel · $n/$totalTargets · ${visibleCount.get()} dikenali"
                     }
                 }
             }
@@ -462,7 +357,7 @@ class DeviceScanActivity : Activity() {
             handler.post {
                 button.isEnabled = true
                 progress.text = if (completed) {
-                    "Selesai. ${visibleCount.get()} perangkat teridentifikasi ditampilkan. ${hiddenUnknownCount.get()} perangkat tanpa identitas disembunyikan pada $targetLabel."
+                    "Selesai. ${visibleCount.get()} perangkat yang merespons ditampilkan pada $targetLabel."
                 } else {
                     "Waktu pemindaian habis. ${seenKeys.size} perangkat merespons; status offline tidak diperbarui karena pemindaian belum lengkap."
                 }
