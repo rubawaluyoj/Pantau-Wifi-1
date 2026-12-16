@@ -414,7 +414,6 @@ class DeviceScanActivity : Activity() {
                     if (probe != null) {
                         responsivePrefixes.add(base)
                         val mac = macFor(ip) ?: "-"
-                        val vendor = VendorLookup.vendorFor(mac)
                         val key = store.keyFor(ip, mac)
                         val serviceName = usefulServiceName(mdnsNames[ip])
                         val discoveredHostName = serviceName
