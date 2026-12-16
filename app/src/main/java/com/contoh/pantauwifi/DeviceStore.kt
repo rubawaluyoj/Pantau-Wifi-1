@@ -39,14 +39,28 @@ class DeviceStore(context: Context) {
         }
     }
 
-    /** Dipanggil sekali setelah pemindaian selesai, untuk menandai perangkat yang tadinya online tapi tidak terlihat lagi. */
-    fun recordMissing(seenKeys: Set<String>, now: Long) {
+    /**
+     * Dipanggil setelah pemindaian selesai.
+     * Perangkat yang tidak terlihat hanya ditandai offline jika subnet terakhirnya
+     * terbukti merespons. Ini mencegah seluruh riwayat subnet lain menjadi offline
+     * ketika jaringan kampus memblokir routing atau ICMP ke subnet tersebut.
+     */
+    fun recordMissing(
+        seenKeys: Set<String>,
+        responsivePrefixes: Set<String>,
+        now: Long
+    ) {
         synchronized(this) {
             val root = load()
             root.keys().forEach { key ->
                 if (key !in seenKeys) {
-                    val entry = root.getJSONObject(key)
-                    if (entry.optBoolean("online", false)) {
+                    val entry = root.optJSONObject(key) ?: return@forEach
+                    val lastIp = entry.optString("lastIp")
+                    val lastPrefix = lastIp.substringBeforeLast('.', "")
+                    val subnetWasResponsive = lastPrefix.isNotBlank() &&
+                        lastPrefix in responsivePrefixes
+
+                    if (subnetWasResponsive && entry.optBoolean("online", false)) {
                         appendHistory(entry, now, "offline")
                         entry.put("online", false)
                     }
