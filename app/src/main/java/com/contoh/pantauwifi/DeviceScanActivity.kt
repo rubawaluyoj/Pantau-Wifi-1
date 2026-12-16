@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.Locale
 
 /**
  * Memindai perangkat yang merespons pada jaringan WiFi aktif.
@@ -41,12 +42,20 @@ class DeviceScanActivity : Activity() {
     private var pool: ExecutorService? = null
 
     private lateinit var store: DeviceStore
-    private data class Row(val key: String, val ip: String, val name: String, val mac: String, val vendor: String)
+    private data class Row(val key: String, val ip: String, val name: String, val mac: String, val vendor: String, val type: String)
+    private data class HostProbe(val pingResponded: Boolean, val openPorts: Set<Int>)
     private val rows = mutableListOf<Row>()
 
     private val mdnsTypes = listOf(
         "_device-info._tcp.", "_airplay._tcp.", "_googlecast._tcp.",
-        "_raop._tcp.", "_http._tcp.", "_ipp._tcp.", "_workstation._tcp."
+        "_raop._tcp.", "_http._tcp.", "_ipp._tcp.", "_workstation._tcp.",
+        "_smb._tcp.", "_ssh._tcp.", "_printer._tcp."
+    )
+
+    // Port umum dipakai sebagai petunjuk jenis perangkat; tidak ada percobaan login.
+    private val fingerprintPorts = intArrayOf(
+        22, 23, 53, 80, 139, 443, 445, 515, 554, 631,
+        7000, 8008, 8009, 8080, 8443, 9100, 62078
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +74,7 @@ class DeviceScanActivity : Activity() {
                 putExtra("name", row.name)
                 putExtra("mac", row.mac)
                 putExtra("vendor", row.vendor)
+                putExtra("type", row.type)
             })
         }
         findViewById<Button>(R.id.startScan).setOnClickListener { startScan(it as Button) }
@@ -98,9 +108,12 @@ class DeviceScanActivity : Activity() {
 
     /** Membaca tabel ARP kernel untuk mencocokkan MAC dari IP. Tidak selalu bisa dibaca di Android baru. */
     private fun macFor(ip: String): String? = try {
-        File("/proc/net/arp").readLines().drop(1).firstOrNull { it.startsWith("$ip ") }
-            ?.split(Regex("\\s+"))?.getOrNull(3)
-            ?.takeIf { it != "00:00:00:00:00:00" }
+        File("/proc/net/arp").readLines().drop(1)
+            .asSequence()
+            .map { it.trim().split(Regex("\\s+")) }
+            .firstOrNull { it.size >= 4 && it[0] == ip }
+            ?.get(3)
+            ?.takeIf { it.matches(Regex("[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")) && it != "00:00:00:00:00:00" }
     } catch (e: Exception) {
         null
     }
@@ -167,27 +180,106 @@ class DeviceScanActivity : Activity() {
      * sementara HP yang tidak punya port terbuka lolos dari deteksi padahal hidup.
      * Program ping sistem punya izin ICMP yang sebenarnya sehingga HP pun tetap terdeteksi.
      */
-    private fun isUp(ip: String): Boolean {
-        // 3x percobaan: iPhone (dan sebagian HP lain) kerap membuat radio WiFi-nya
-        // "tidur" sejenak saat layar mati demi hemat baterai, jadi satu ping saja
-        // sering lewat tepat saat radionya belum bangun. Beberapa kali percobaan
-        // memperbesar peluang menangkapnya saat aktif, meski tetap tidak 100% pasti
-        // kalau perangkatnya sudah lama tidak disentuh.
-        val pinged = try {
-            val p = ProcessBuilder("ping", "-c", "3", "-W", "1", ip).redirectErrorStream(true).start()
-            p.waitFor(4000, TimeUnit.MILLISECONDS) && p.exitValue() == 0
+    /**
+     * Memeriksa host aktif dan mencatat layanan TCP yang terbuka sebagai petunjuk
+     * jenis perangkat. Pemeriksaan ini tidak mencoba login atau mengirim kredensial.
+     */
+    private fun probeHost(ip: String): HostProbe? {
+        val pingResponded = try {
+            val process = ProcessBuilder("ping", "-c", "2", "-W", "1", ip)
+                .redirectErrorStream(true)
+                .start()
+            val finished = process.waitFor(2600, TimeUnit.MILLISECONDS)
+            if (!finished) process.destroyForcibly()
+            finished && process.exitValue() == 0
         } catch (e: Exception) {
             false
         }
-        if (pinged) return true
-        // Cadangan untuk perangkat yang memblokir ICMP tapi tetap punya port terbuka.
-        val addr = InetAddress.getByName(ip)
-        for (port in intArrayOf(80, 443, 445, 22, 8080)) {
+
+        val openPorts = linkedSetOf<Int>()
+        fingerprintPorts.forEach { port ->
             try {
-                Socket().use { it.connect(InetSocketAddress(addr, port), 120); return true }
-            } catch (e: Exception) { /* port tertutup atau tidak ada respons, coba port lain */ }
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(ip, port), 90)
+                    openPorts.add(port)
+                }
+            } catch (e: Exception) {
+                // Port tertutup atau difilter.
+            }
         }
-        return false
+
+        return if (pingResponded || openPorts.isNotEmpty()) {
+            HostProbe(pingResponded, openPorts)
+        } else {
+            null
+        }
+    }
+
+    /** Reverse DNS kadang menyediakan hostname saat mDNS/NetBIOS tidak aktif. */
+    private fun reverseDnsName(ip: String): String? = try {
+        val host = InetAddress.getByName(ip).canonicalHostName.trim().trimEnd('.')
+        host.takeIf {
+            it.isNotBlank() &&
+                it != ip &&
+                !it.endsWith(".in-addr.arpa", ignoreCase = true) &&
+                !it.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}"))
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Perkiraan jenis perangkat berdasarkan service/port; bukan identifikasi model pasti. */
+    private fun classifyDeviceType(
+        ports: Set<Int>,
+        vendor: String,
+        serviceName: String?
+    ): String {
+        val service = serviceName.orEmpty().lowercase(Locale.ROOT)
+        return when {
+            service.contains("printer") || service.contains("_ipp") ||
+                ports.any { it in setOf(515, 631, 9100) } ->
+                "Printer jaringan"
+
+            service.contains("googlecast") || service.contains("chromecast") ||
+                ports.any { it in setOf(8008, 8009) } ->
+                "Perangkat streaming / Chromecast"
+
+            service.contains("airplay") || service.contains("raop") ||
+                service.contains("companion-link") || ports.contains(62078) ->
+                "Perangkat Apple / AirPlay"
+
+            ports.contains(554) ->
+                "Kamera IP / perangkat video (RTSP)"
+
+            service.contains("_smb") || ports.any { it in setOf(139, 445) } ->
+                "Komputer / penyimpanan jaringan (SMB)"
+
+            service.contains("_ssh") || ports.contains(22) ->
+                "Server / perangkat dengan SSH"
+
+            ports.contains(53) ->
+                "Perangkat jaringan / layanan DNS"
+
+            ports.any { it in setOf(80, 443, 8080, 8443) } ->
+                "Perangkat dengan layanan web"
+
+            vendor != "-" && vendor != "Tidak diketahui" &&
+                vendor != "MAC privat/lokal" ->
+                "Perangkat $vendor"
+
+            vendor == "MAC privat/lokal" ->
+                "Perangkat aktif (MAC privat/lokal)"
+
+            else ->
+                "Perangkat aktif (hostname tidak tersedia)"
+        }
+    }
+
+    private fun usefulServiceName(value: String?): String? {
+        val name = value?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val normalized = name.lowercase(Locale.ROOT)
+        if (normalized in setOf("_http", "_ipp", "_ssh", "_smb", "_printer", "_workstation")) return null
+        return name.take(64)
     }
 
     /** Menyiarkan browse mDNS selama durationMs, lalu mengembalikan peta IP -> nama yang ditemukan. */
@@ -266,23 +358,27 @@ class DeviceScanActivity : Activity() {
             for (host in 1..254) {
                 executor.execute {
                     val ip = "$base.$host"
-                    val found = try { isUp(ip) } catch (e: Exception) { false }
-                    if (found) {
+                    val probe = try { probeHost(ip) } catch (e: Exception) { null }
+                    if (probe != null) {
                         responsivePrefixes.add(base)
                         val mac = macFor(ip) ?: "-"
                         val vendor = VendorLookup.vendorFor(mac)
                         val key = store.keyFor(ip, mac)
-                        val name = store.labelFor(key)
-                            ?: mdnsNames[ip]
-                            ?: (try { InetAddress.getByName(ip).canonicalHostName.takeIf { it != ip } } catch (e: Exception) { null })
+                        val serviceName = usefulServiceName(mdnsNames[ip])
+                        val deviceType = classifyDeviceType(probe.openPorts, vendor, serviceName)
+                        val discoveredHostName = serviceName
                             ?: nbnsName(ip)
+                            ?: reverseDnsName(ip)
                             ?: httpTitle(ip)
-                            ?: (if (vendor != "Tidak diketahui" && vendor != "-") "Perangkat $vendor" else "Perangkat tidak dikenal")
+                        val name = store.labelFor(key)
+                            ?: discoveredHostName
+                            ?: deviceType
+
                         seenKeys.add(key)
                         store.recordSeen(key, ip, System.currentTimeMillis())
                         handler.post {
-                            rows.add(Row(key, ip, name, mac, vendor))
-                            adapter.add("$ip   ·   $name\n$vendor  •  MAC $mac")
+                            rows.add(Row(key, ip, name, mac, vendor, deviceType))
+                            adapter.add("$ip   ·   $name\n$deviceType  •  $vendor  •  MAC $mac")
                         }
                     }
                     val n = done.incrementAndGet()
