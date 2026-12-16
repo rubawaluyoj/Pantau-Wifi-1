@@ -34,7 +34,15 @@ object VendorLookup {
 
     fun vendorFor(mac: String?): String {
         if (mac == null) return "-"
-        val oui = mac.uppercase().replace(":", "").replace("-", "").take(6)
+        val normalized = mac.uppercase().replace(":", "").replace("-", "")
+        if (!normalized.matches(Regex("[0-9A-F]{12}"))) return "Tidak diketahui"
+
+        // Bit U/L pada oktet pertama menandakan alamat locally administered.
+        // Ponsel sering memakai MAC privat/acak sehingga OUI vendor tidak dapat dipastikan.
+        val firstOctet = normalized.take(2).toIntOrNull(16) ?: return "Tidak diketahui"
+        if ((firstOctet and 0x02) != 0) return "MAC privat/lokal"
+
+        val oui = normalized.take(6)
         return table[oui] ?: "Tidak diketahui"
     }
 }
