@@ -332,33 +332,6 @@ class DeviceScanActivity : Activity() {
         return name.take(64)
     }
 
-    /**
-     * Daftar hanya menampilkan perangkat dengan identitas yang cukup berguna.
-     * Kategori umum seperti "layanan web", "MAC privat", atau "hostname tidak tersedia"
-     * sengaja disembunyikan agar hasil pemindaian tidak dipenuhi entri "tidak dikenal".
-     */
-    private fun hasUsefulIdentity(
-        customLabel: String?,
-        hostName: String?,
-        vendor: String,
-        deviceType: String
-    ): Boolean {
-        if (!customLabel.isNullOrBlank()) return true
-        if (!hostName.isNullOrBlank()) return true
-
-        val hasKnownVendor = vendor.isNotBlank() &&
-            vendor != "-" &&
-            vendor != "Tidak diketahui" &&
-            vendor != "MAC privat/lokal"
-        if (hasKnownVendor) return true
-
-        return deviceType.startsWith("Printer jaringan") ||
-            deviceType.startsWith("Perangkat streaming / Chromecast") ||
-            deviceType.startsWith("Perangkat Apple / AirPlay") ||
-            deviceType.startsWith("Kamera IP / perangkat video") ||
-            deviceType.startsWith("Komputer / penyimpanan jaringan")
-    }
-
     /** Menyiarkan browse mDNS selama durationMs, lalu mengembalikan peta IP -> nama yang ditemukan. */
     private fun scanMdns(durationMs: Long, callback: (Map<String, String>) -> Unit) {
         val nsd = getSystemService(Context.NSD_SERVICE) as NsdManager
