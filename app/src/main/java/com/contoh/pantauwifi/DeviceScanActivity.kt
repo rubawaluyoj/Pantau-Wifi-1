@@ -399,7 +399,7 @@ class DeviceScanActivity : Activity() {
                         }
                         adapter.clear()
                         rows.forEach { row ->
-                            adapter.add("${row.ip}   ·   ${row.name}\\nMAC: ${row.mac}")
+                            adapter.add("${row.ip}   ·   ${row.name}\nMAC: ${row.mac}")
                         }
                     }
                 }
