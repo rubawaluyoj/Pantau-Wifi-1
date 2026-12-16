@@ -127,22 +127,12 @@ class DeviceScanActivity : Activity() {
     }
 
     /**
-     * Android 10+ membatasi /proc/net untuk aplikasi biasa.
-     * Bila perangkat memiliki root, minta izin Superuser melalui su dan baca tabel sekali
-     * setelah pemindaian selesai. Tidak ada exploit atau perubahan SELinux.
+     * Coba baca ARP sekali lagi setelah seluruh probe selesai agar cache tetangga
+     * sempat terisi. Ini memakai izin aplikasi biasa dan tidak menjalankan su.
+     * Android 10+ umumnya memblokir akses ini, sehingga hasil bisa kosong.
      */
-    private fun readArpTableAsRoot(): Map<String, String> = try {
-        val process = ProcessBuilder("su", "-c", "cat /proc/net/arp")
-            .redirectErrorStream(true)
-            .start()
-        val finished = process.waitFor(5, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            emptyMap()
-        } else {
-            val output = process.inputStream.bufferedReader().use { it.readLines() }
-            if (process.exitValue() == 0) parseArpTable(output) else emptyMap()
-        }
+    private fun readArpTableWithoutRoot(): Map<String, String> = try {
+        parseArpTable(File("/proc/net/arp").readLines())
     } catch (e: Exception) {
         emptyMap()
     }
@@ -380,7 +370,7 @@ class DeviceScanActivity : Activity() {
                 Thread.currentThread().interrupt()
                 false
             }
-            val rootArpEntries = if (completed) readArpTableAsRoot() else emptyMap()
+            val arpEntries = if (completed) readArpTableWithoutRoot() else emptyMap()
             if (completed) {
                 store.recordMissing(seenKeys, responsivePrefixes, System.currentTimeMillis())
             } else {
@@ -388,11 +378,11 @@ class DeviceScanActivity : Activity() {
             }
             handler.post {
                 if (completed) {
-                    // Perbarui MAC dengan hasil tabel ARP root setelah semua host selesai dipindai.
-                    if (rootArpEntries.isNotEmpty()) {
+                    // Perbarui MAC dengan entri ARP yang dapat dibaca tanpa root setelah semua probe selesai.
+                    if (arpEntries.isNotEmpty()) {
                         rows.indices.forEach { index ->
                             val row = rows[index]
-                            val resolvedMac = rootArpEntries[row.ip]
+                            val resolvedMac = arpEntries[row.ip]
                             if (!resolvedMac.isNullOrBlank()) {
                                 rows[index] = row.copy(mac = resolvedMac)
                             }
@@ -406,7 +396,7 @@ class DeviceScanActivity : Activity() {
                 button.isEnabled = true
                 progress.text = if (completed) {
                     val macCount = rows.count { it.mac != "-" }
-                    "Selesai. ${visibleCount.get()} perangkat ditemukan · MAC terbaca: $macCount. Jika MAC tetap '-', aktifkan root/Shizuku dan pastikan perangkat berada di subnet lokal."
+                    "Selesai. ${visibleCount.get()} perangkat ditemukan · MAC terbaca: $macCount. MAC mungkin tidak tersedia karena Android 10+ membatasi akses ARP untuk aplikasi biasa."
                 } else {
                     "Waktu pemindaian habis. ${seenKeys.size} perangkat merespons; status offline tidak diperbarui karena pemindaian belum lengkap."
                 }
