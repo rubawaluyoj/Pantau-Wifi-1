@@ -21,6 +21,7 @@ class DeviceDetailActivity : Activity() {
         val name = intent.getStringExtra("name") ?: "-"
         val mac = intent.getStringExtra("mac") ?: "-"
         val vendor = intent.getStringExtra("vendor") ?: "-"
+        val deviceType = intent.getStringExtra("type") ?: "Belum dapat diperkirakan"
         val key = intent.getStringExtra("key") ?: ""
         val store = DeviceStore(this)
         val info = store.get(key)
@@ -29,7 +30,8 @@ class DeviceDetailActivity : Activity() {
             append("IP: $ip\n")
             append("Nama terdeteksi: $name\n")
             append("MAC: $mac\n")
-            append("Vendor (perkiraan): $vendor\n")
+            append("Vendor / identifikasi MAC: $vendor\n")
+            append("Jenis perangkat (perkiraan): $deviceType\n")
             if (info != null) {
                 append("Pertama terdeteksi: ${fmt.format(Date(info.firstSeen))}\n")
                 append("Status saat pindai terakhir: ${if (info.online) "Online" else "Offline"}")
