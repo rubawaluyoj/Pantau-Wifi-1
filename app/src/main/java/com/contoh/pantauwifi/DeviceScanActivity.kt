@@ -282,6 +282,33 @@ class DeviceScanActivity : Activity() {
         return name.take(64)
     }
 
+    /**
+     * Daftar hanya menampilkan perangkat dengan identitas yang cukup berguna.
+     * Kategori umum seperti "layanan web", "MAC privat", atau "hostname tidak tersedia"
+     * sengaja disembunyikan agar hasil pemindaian tidak dipenuhi entri "tidak dikenal".
+     */
+    private fun hasUsefulIdentity(
+        customLabel: String?,
+        hostName: String?,
+        vendor: String,
+        deviceType: String
+    ): Boolean {
+        if (!customLabel.isNullOrBlank()) return true
+        if (!hostName.isNullOrBlank()) return true
+
+        val hasKnownVendor = vendor.isNotBlank() &&
+            vendor != "-" &&
+            vendor != "Tidak diketahui" &&
+            vendor != "MAC privat/lokal"
+        if (hasKnownVendor) return true
+
+        return deviceType.startsWith("Printer jaringan") ||
+            deviceType.startsWith("Perangkat streaming / Chromecast") ||
+            deviceType.startsWith("Perangkat Apple / AirPlay") ||
+            deviceType.startsWith("Kamera IP / perangkat video") ||
+            deviceType.startsWith("Komputer / penyimpanan jaringan")
+    }
+
     /** Menyiarkan browse mDNS selama durationMs, lalu mengembalikan peta IP -> nama yang ditemukan. */
     private fun scanMdns(durationMs: Long, callback: (Map<String, String>) -> Unit) {
         val nsd = getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -343,6 +370,8 @@ class DeviceScanActivity : Activity() {
         progress: TextView
     ) {
         val done = AtomicInteger(0)
+        val visibleCount = AtomicInteger(0)
+        val hiddenUnknownCount = AtomicInteger(0)
         val seenKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         // Hanya subnet yang terbukti memiliki setidaknya satu host yang merespons
         // dipakai untuk pembaruan status offline; subnet tanpa respons bisa diblokir kampus.
@@ -370,20 +399,32 @@ class DeviceScanActivity : Activity() {
                             ?: nbnsName(ip)
                             ?: reverseDnsName(ip)
                             ?: httpTitle(ip)
-                        val name = store.labelFor(key)
+                        val customLabel = store.labelFor(key)
+                        val name = customLabel
                             ?: discoveredHostName
-                            ?: deviceType
+                            ?: if (vendor != "-" && vendor != "Tidak diketahui" && vendor != "MAC privat/lokal") {
+                                "Perangkat $vendor"
+                            } else {
+                                deviceType
+                            }
 
+                        // Semua host yang merespons tetap dicatat untuk riwayat/status.
+                        // Hanya perangkat yang identitasnya berguna dimasukkan ke daftar UI.
                         seenKeys.add(key)
                         store.recordSeen(key, ip, System.currentTimeMillis())
-                        handler.post {
-                            rows.add(Row(key, ip, name, mac, vendor, deviceType))
-                            adapter.add("$ip   ·   $name\n$deviceType  •  $vendor  •  MAC $mac")
+                        if (hasUsefulIdentity(customLabel, discoveredHostName, vendor, deviceType)) {
+                            visibleCount.incrementAndGet()
+                            handler.post {
+                                rows.add(Row(key, ip, name, mac, vendor, deviceType))
+                                adapter.add("$ip   ·   $name\n$deviceType  •  $vendor  •  MAC $mac")
+                            }
+                        } else {
+                            hiddenUnknownCount.incrementAndGet()
                         }
                     }
                     val n = done.incrementAndGet()
                     handler.post {
-                        progress.text = "Memindai $targetLabel · $n/$totalTargets · ${seenKeys.size} online"
+                        progress.text = "Memindai $targetLabel · $n/$totalTargets · ${visibleCount.get()} dikenali · ${hiddenUnknownCount.get()} disembunyikan"
                     }
                 }
             }
@@ -406,7 +447,7 @@ class DeviceScanActivity : Activity() {
             handler.post {
                 button.isEnabled = true
                 progress.text = if (completed) {
-                    "Selesai. ${seenKeys.size} perangkat online ditemukan pada $targetLabel. Ketuk perangkat untuk melihat riwayat."
+                    "Selesai. ${visibleCount.get()} perangkat teridentifikasi ditampilkan. ${hiddenUnknownCount.get()} perangkat tanpa identitas disembunyikan pada $targetLabel."
                 } else {
                     "Waktu pemindaian habis. ${seenKeys.size} perangkat merespons; status offline tidak diperbarui karena pemindaian belum lengkap."
                 }
